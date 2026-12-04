@@ -1,4 +1,5 @@
 import { connection, NextResponse } from 'next/server';
+import { formatErrorMessage, logUpstreamFailure } from '@/lib/errors';
 import { getAdminSupabase, isServerLiveMode } from '@/lib/supabase';
 
 type QueryError = {
@@ -8,13 +9,24 @@ type QueryError = {
   code?: string;
 } | null;
 
+function supabaseHost(): string {
+  try {
+    return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL || '').host || 'supabase.co';
+  } catch {
+    return 'supabase.co';
+  }
+}
+
 function exactError(table: string, error: QueryError) {
   if (!error) return null;
   const detail = [error.message, error.details, error.hint]
     .filter((part) => typeof part === 'string' && part.trim())
     .join(' — ');
+  const statusMatch = detail.match(/\b(52[0-6]|500|502|503|504)\b/);
+  const status = statusMatch ? Number(statusMatch[1]) : 0;
+  const clean = logUpstreamFailure('Supabase', status, `${supabaseHost()} table=${table}`, detail);
   const code = error.code ? ` (${error.code})` : '';
-  return `${table}${code}: ${detail || 'Unknown Supabase error'}`;
+  return `${table}${code}: ${clean}`;
 }
 
 export async function GET() {
@@ -79,6 +91,9 @@ export async function GET() {
     agents: agents.data ?? [],
     b2bLeads: leads.data ?? [],
     pipelineItems: (items.data ?? []).map((row) => ({ ...row, image_url: '' })),
-    logs: logs.data ?? [],
+    logs: (logs.data ?? []).map((row) => ({
+      ...row,
+      message: formatErrorMessage(String(row.message || ''), 'activity log'),
+    })),
   });
 }

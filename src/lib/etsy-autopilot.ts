@@ -1,4 +1,5 @@
 import { NEGATIVE_GUARDRAIL } from '@/lib/etsy-art';
+import { formatErrorMessage } from '@/lib/errors';
 import { generateMerchImage } from '@/lib/etsy-image';
 import { getOpenAIClient, getOpenAIScoutModel } from '@/lib/openai';
 import {
@@ -288,8 +289,12 @@ async function pushOneProduct(input: {
 export async function runEtsyDailyDrop(): Promise<EtsyDailyDropResult> {
   const logs: EtsyDailyDropResult['logs'] = [];
   const note = (level: string, message: string) => {
-    console.log(message);
-    logs.push({ id: crypto.randomUUID(), level, message });
+    const clean =
+      level === 'error' || /<!doctype|<html|cloudflare/i.test(message)
+        ? formatErrorMessage(message, 'Printify')
+        : message;
+    console.log(clean);
+    logs.push({ id: crypto.randomUUID(), level, message: clean });
   };
 
   const supabase = getAdminSupabase();

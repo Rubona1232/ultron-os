@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { formatErrorMessage, logUpstreamFailure } from '@/lib/errors';
 
 const ENV_LOCAL_NAME = '.env.local';
 const PRINTIFY_API = 'https://api.printify.com/v1';
@@ -92,8 +93,14 @@ export function formatPrintifyError(body: unknown, status: number): string {
   const detail = printablePrintifyBody(body);
   const exact = raw.length > 1800 ? `${raw.slice(0, 1800)}…` : raw;
   const shown = detail && exact && detail !== exact ? `${detail} — ${exact}` : detail || exact;
-  if (shown) return `Printify ${status}: ${shown}`;
-  return `Printify returned HTTP ${status}.`;
+  if (shown) return formatErrorMessage(`Printify ${status}: ${shown}`, 'Printify');
+  return formatErrorMessage(`Printify returned HTTP ${status}.`, 'Printify');
+}
+
+function notePrintifyResponse(res: Response, body: unknown) {
+  if (res.ok) return;
+  const text = typeof body === 'string' ? body : JSON.stringify(body ?? '');
+  logUpstreamFailure('Printify', res.status, 'api.printify.com', text);
 }
 
 function printablePrintifyBody(body: unknown): string {
@@ -161,6 +168,7 @@ export async function listPrintifyShops(token: string): Promise<{
     cache: 'no-store',
   });
   const body = await readBody(res);
+  if (!res.ok) notePrintifyResponse(res, body);
   if (res.status === 401 || res.status === 403) {
     return {
       ok: false,
@@ -426,6 +434,7 @@ async function printifyGet(
   });
   const body = await readBody(res);
   if (!res.ok) {
+    notePrintifyResponse(res, body);
     return { ok: false, status: res.status, body, error: formatPrintifyError(body, res.status) };
   }
   return { ok: true, status: res.status, body };
@@ -643,6 +652,7 @@ export async function printifyJson(
   const body = await readBody(res);
   const success = res.status === 200 || res.status === 201;
   if (!success) {
+    notePrintifyResponse(res, body);
     return { ok: false, status: res.status, body, error: formatPrintifyError(body, res.status) };
   }
   return { ok: true, status: res.status, body };

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { logUpstreamFailure } from '@/lib/errors';
 
 const ENV_LOCAL_NAME = '.env.local';
 const ROLE_HINT =
@@ -218,7 +219,8 @@ export async function discoverHunterCompanies(
     }
     if (!response.ok) {
       const code = hunterErrorCode(json);
-      console.log(`[Hunter Discover] status=${response.status} code=${code || 'none'} body=${text.slice(0, 800)}`);
+      logUpstreamFailure('Hunter', response.status, 'api.hunter.io', text);
+      console.log(`[Hunter Discover] status=${response.status} code=${code || 'none'}`);
       if (response.status === 429) markHunterRateLimited();
       return { ok: false, status: response.status, body: text.slice(0, 800), code };
     }
@@ -259,6 +261,7 @@ export async function searchHunterDomain(domain: string): Promise<HunterDomainSe
     console.log(
       `[Hunter] ${domain}: status=${response.status}, creditsUsed=${creditsUsed}, emailsFound=${ranked.length}`
     );
+    if (response.status >= 500) logUpstreamFailure('Hunter', response.status, 'api.hunter.io', '');
     if (response.status === 429) markHunterRateLimited();
     return { emails: response.ok ? ranked : [], status: response.status };
   } catch (error) {
@@ -318,6 +321,9 @@ export async function lookupHunterEmails(websiteUrl: string): Promise<HunterEmai
     console.log(
       `[Hunter] ${domain}: status=${searchResponse.status}, creditsUsed=${creditsUsed}, emailsFound=${ranked.length}`
     );
+    if (searchResponse.status >= 500) {
+      logUpstreamFailure('Hunter', searchResponse.status, 'api.hunter.io', '');
+    }
     if (searchResponse.status === 429) {
       markHunterRateLimited();
       return [];

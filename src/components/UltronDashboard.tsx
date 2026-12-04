@@ -13,7 +13,9 @@ import {
   SystemTelemetry,
   ViralProductionStage,
 } from '@/types/ultron';
+import { createInitialAgents, createInitialRooms } from '@/lib/demo-seed';
 import { type MerchArtSettings } from '@/lib/etsy-art';
+import { formatErrorMessage } from '@/lib/errors';
 import { VIRAL_BAY_PAUSED, VIRAL_HOLD_LOG } from '@/lib/flags';
 import {
   buildCustomScoredClip,
@@ -37,7 +39,9 @@ import ViralClipTerminal from '@/components/terminals/ViralClipTerminal';
 const DEMO_STORAGE_KEY = 'ultron_os_demo_state_v2';
 
 function describeFailure(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message.trim()) return error.message;
+  if (error instanceof Error && error.message.trim()) {
+    return formatErrorMessage(error.message, 'ULTRON-OS');
+  }
   if (
     error &&
     typeof error === 'object' &&
@@ -45,9 +49,31 @@ function describeFailure(error: unknown, fallback: string) {
     typeof error.message === 'string' &&
     error.message.trim()
   ) {
-    return error.message;
+    return formatErrorMessage(error.message, 'ULTRON-OS');
   }
-  return fallback;
+  return formatErrorMessage(fallback, 'ULTRON-OS');
+}
+
+function visibleAgents(incoming?: Agent[]): Agent[] {
+  const source = incoming && incoming.length > 0 ? incoming : createInitialAgents();
+  if (!VIRAL_BAY_PAUSED) return source;
+  return source.map((agent) =>
+    agent.room_id === ROOM_IDS['viral-clips']
+      ? { ...agent, state: 'idle', current_task: 'ON HOLD — paused indefinitely' }
+      : agent
+  );
+}
+
+function visibleRooms(incoming?: Room[]): Room[] {
+  const source = incoming && incoming.length > 0 ? incoming : createInitialRooms();
+  if (!VIRAL_BAY_PAUSED) return source;
+  return source.map((room) =>
+    room.slug === 'viral-clips' ? { ...room, status: 'paused' } : room
+  );
+}
+
+function cleanLog(entry: ActivityLog): ActivityLog {
+  return { ...entry, message: formatErrorMessage(entry.message || '', entry.agent_name || 'activity log') };
 }
 
 function dedupeActivityLogs(entries: ActivityLog[]): ActivityLog[] {
@@ -56,7 +82,7 @@ function dedupeActivityLogs(entries: ActivityLog[]): ActivityLog[] {
   for (const entry of entries) {
     if (!entry?.id || seen.has(entry.id)) continue;
     seen.add(entry.id);
-    unique.push(entry);
+    unique.push(cleanLog(entry));
   }
   return unique;
 }
@@ -142,22 +168,17 @@ export default function UltronDashboard() {
     let refreshTimer: number | undefined;
     let removeChannel: (() => void) | undefined;
 
-    const showLiveFault = (message: string, replace: boolean) => {
-      if (replace) {
-        setRooms([]);
-        setAgents([]);
-        setB2bLeads([]);
-        setPipelineItems([]);
-        setLogs([liveFaultLog(message)]);
-        return;
-      }
-      appendLogs(liveFaultLog(message));
+    const showLiveFault = (message: string) => {
+      appendLogs(liveFaultLog(formatErrorMessage(message, 'Supabase')));
+      setAgents((prev) => (prev.length > 0 ? visibleAgents(prev) : visibleAgents()));
+      setRooms((prev) => (prev.length > 0 ? visibleRooms(prev) : visibleRooms()));
     };
 
-    const applyLiveSnapshot = async (replaceOnFailure: boolean) => {
+    const applyLiveSnapshot = async () => {
       try {
         const res = await fetch('/api/system/snapshot', { cache: 'no-store' });
-        const body = (await res.json().catch(() => null)) as {
+        const raw = await res.text();
+        type SnapshotBody = {
           ok?: boolean;
           error?: string;
           rooms?: Room[];
@@ -165,17 +186,21 @@ export default function UltronDashboard() {
           b2bLeads?: B2BLead[];
           pipelineItems?: PipelineItem[];
           logs?: ActivityLog[];
-        } | null;
+        };
+        let body: SnapshotBody | null = null;
+        try {
+          body = raw ? (JSON.parse(raw) as SnapshotBody) : null;
+        } catch {
+          body = null;
+        }
         if (cancelled) return false;
         if (!res.ok || !body?.ok) {
-          const message =
-            body?.error ||
-            `Supabase snapshot failed (${res.status} ${res.statusText}).`;
-          showLiveFault(message, replaceOnFailure);
+          const message = body?.error || raw || `Supabase snapshot failed (${res.status} ${res.statusText}).`;
+          showLiveFault(formatErrorMessage(message, 'Supabase'));
           return false;
         }
-        setRooms(Array.isArray(body.rooms) ? body.rooms : []);
-        setAgents(Array.isArray(body.agents) ? body.agents : []);
+        setRooms(visibleRooms(body.rooms));
+        setAgents(visibleAgents(body.agents));
         setB2bLeads(Array.isArray(body.b2bLeads) ? body.b2bLeads : []);
         setPipelineItems(
           Array.isArray(body.pipelineItems) ? body.pipelineItems : []
@@ -186,10 +211,7 @@ export default function UltronDashboard() {
         return true;
       } catch (error) {
         if (!cancelled) {
-          showLiveFault(
-            describeFailure(error, 'Supabase snapshot request failed.'),
-            replaceOnFailure
-          );
+          showLiveFault(describeFailure(error, 'Supabase snapshot request failed.'));
         }
         return false;
       }
@@ -205,20 +227,22 @@ export default function UltronDashboard() {
       };
       try {
         const res = await fetch('/api/system/status', { cache: 'no-store' });
-        statusJson = await res.json();
+        const rawStatus = await res.text();
+        try {
+          statusJson = rawStatus ? JSON.parse(rawStatus) : {};
+        } catch {
+          throw new Error(rawStatus || `System status failed (${res.status} ${res.statusText}).`);
+        }
         if (!res.ok) {
           throw new Error(
             statusJson && typeof statusJson === 'object' && 'error' in statusJson
               ? String((statusJson as { error?: string }).error)
-              : `System status failed (${res.status} ${res.statusText}).`
+              : rawStatus || `System status failed (${res.status} ${res.statusText}).`
           );
         }
       } catch (error) {
         if (!cancelled) {
-          showLiveFault(
-            describeFailure(error, 'Could not read ULTRON-OS system mode.'),
-            true
-          );
+          showLiveFault(describeFailure(error, 'Could not read ULTRON-OS system mode.'));
           setHydrated(true);
         }
         return;
@@ -235,7 +259,7 @@ export default function UltronDashboard() {
       });
 
       if (live) {
-        const loaded = await applyLiveSnapshot(true);
+        const loaded = await applyLiveSnapshot();
         if (cancelled) return;
         if (loaded) {
           const supabase = getBrowserSupabase();
@@ -243,7 +267,7 @@ export default function UltronDashboard() {
             const scheduleRefresh = () => {
               window.clearTimeout(refreshTimer);
               refreshTimer = window.setTimeout(() => {
-                void applyLiveSnapshot(false);
+                void applyLiveSnapshot();
               }, 300);
             };
             const channel = supabase

@@ -1,6 +1,7 @@
 import { promises as dns } from 'node:dns';
 import { isEmailShape } from '@/lib/b2b';
 import { hunterSourceUrl, lookupHunterEmails, type HunterEmail } from '@/lib/hunter';
+import { logUpstreamFailure } from '@/lib/errors';
 import { hasValidMx } from '@/lib/mx';
 
 const PAGE_TIMEOUT_MS = 6000;
@@ -159,7 +160,16 @@ export async function fetchPage(url: string): Promise<{ url: string; html: strin
       signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
       cache: 'no-store',
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const host = new URL(response.url || safe).host;
+      if (response.status >= 520 && response.status <= 526) {
+        const snippet = (await response.text().catch(() => '')).slice(0, 500);
+        logUpstreamFailure('Website', response.status, host, snippet);
+      } else {
+        console.error(`[upstream] Website ${host} HTTP ${response.status}`);
+      }
+      return null;
+    }
     const finalUrl = await isPublicWebUrl(response.url || safe);
     if (!finalUrl) return null;
     const html = (await response.text()).slice(0, 400_000);

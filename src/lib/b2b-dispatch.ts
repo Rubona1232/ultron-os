@@ -1,4 +1,5 @@
 import { Resend } from 'resend';
+import { formatErrorMessage } from '@/lib/errors';
 import { isEmailShape } from '@/lib/b2b';
 import { hasValidMx } from '@/lib/mx';
 import { getAdminSupabase, hasResendEnv } from '@/lib/supabase';
@@ -125,7 +126,7 @@ async function writeActivity(
       room_id: ROOM_IDS['baysight-b2b'],
       agent_name: 'DISPATCH-01',
       level,
-      message,
+      message: formatErrorMessage(message, 'BaySight'),
     })
     .select()
     .single();
