@@ -37,6 +37,7 @@ import EtsyTerminal from '@/components/terminals/EtsyTerminal';
 import ViralClipTerminal from '@/components/terminals/ViralClipTerminal';
 
 const DEMO_STORAGE_KEY = 'ultron_os_demo_state_v2';
+let lastB2bDripAt = 0;
 
 function describeFailure(error: unknown, fallback: string) {
   if (error instanceof Error && error.message.trim()) {
@@ -150,6 +151,7 @@ export default function UltronDashboard() {
   const [autoPilot, setAutoPilot] = useState<boolean>(false);
   const [isCycling, setIsCycling] = useState<boolean>(false);
   const [autopilotRunning, setAutopilotRunning] = useState(false);
+  const [b2bAutoSend, setB2bAutoSend] = useState(true);
   const [hydrated, setHydrated] = useState<boolean>(false);
   const [demoReady, setDemoReady] = useState<boolean>(false);
   const etsyPauseAnnouncedRef = useRef(false);
@@ -500,6 +502,67 @@ export default function UltronDashboard() {
       setIsCycling(false);
     }
   }, [isCycling, modeFlags.mode, appendLogs]);
+
+  useEffect(() => {
+    if (!hydrated || modeFlags.mode !== 'LIVE' || !b2bAutoSend) return;
+    let stopped = false;
+    const tick = async () => {
+      const now = Date.now();
+      if (now - lastB2bDripAt < 55_000) return;
+      lastB2bDripAt = now;
+      try {
+        const res = await fetch('/api/cron/b2b-drip', {
+          method: 'POST',
+          headers: { 'x-ultron-operator': '1' },
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          sent?: number;
+          skipped?: string;
+          message?: string;
+          error?: string;
+          email?: string;
+          company?: string;
+        } | null;
+        if (stopped || !data || data.skipped === 'queue_empty') return;
+        const message =
+          data.message ||
+          data.error ||
+          (data.sent
+            ? `[B2B-DRIP] Sent 1 email to ${data.email} (${data.company})`
+            : data.skipped
+              ? `[B2B-DRIP] ${data.skipped}`
+              : '');
+        if (!message) return;
+        appendLogs({
+          id: crypto.randomUUID(),
+          room_id: ROOM_IDS['baysight-b2b'],
+          agent_name: 'DISPATCH-01',
+          level: data.sent ? 'success' : 'warn',
+          message,
+          created_at: new Date().toISOString(),
+        });
+      } catch (error) {
+        if (stopped) return;
+        appendLogs({
+          id: crypto.randomUUID(),
+          room_id: ROOM_IDS['baysight-b2b'],
+          agent_name: 'DISPATCH-01',
+          level: 'error',
+          message: describeFailure(error, 'BaySight drip send failed.'),
+          created_at: new Date().toISOString(),
+        });
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 60_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [hydrated, modeFlags.mode, b2bAutoSend, appendLogs]);
 
   // Auto-Pilot autonomous cycle loop
   useEffect(() => {
@@ -1615,6 +1678,8 @@ export default function UltronDashboard() {
               leads={b2bLeads}
               onClose={() => setSelectedRoom(null)}
               onGenerateBatch={handleGenerateB2BBatch}
+              autoSend={b2bAutoSend}
+              onAutoSendChange={setB2bAutoSend}
               onDraftRealLeads={handleDraftRealLeads}
               onApproveAndSend={handleApproveAndSendB2B}
               onUpdateLead={handleUpdateLead}

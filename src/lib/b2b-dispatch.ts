@@ -312,7 +312,7 @@ export async function queueVerifiedLeads(
   }
 
   if (queued.length > 0) {
-    const message = `[B2B-AUTO] Queued ${queued.length} verified lead${queued.length === 1 ? '' : 's'} for drip send (1 email every 2 minutes).`;
+    const message = `[B2B-AUTO] Queued ${queued.length} verified lead${queued.length === 1 ? '' : 's'}. The next one sends within a minute, then 1 email every minute.`;
     console.log(message);
     logs.push(await writeActivity(supabase, 'info', message));
   }

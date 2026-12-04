@@ -33,6 +33,8 @@ interface BaySightTerminalProps {
     verifiedOnly: boolean,
     autoSend: boolean
   ) => Promise<void>;
+  autoSend: boolean;
+  onAutoSendChange: (enabled: boolean) => void;
   onDraftRealLeads: (leads: RealLeadInput[]) => Promise<void>;
   onApproveAndSend: (
     lead: B2BLead,
@@ -82,6 +84,8 @@ export default function BaySightTerminal({
   leads,
   onClose,
   onGenerateBatch,
+  autoSend,
+  onAutoSendChange,
   onDraftRealLeads,
   onApproveAndSend,
   onUpdateLead,
@@ -93,7 +97,6 @@ export default function BaySightTerminal({
   const [location, setLocation] = useState('Southern California, Valencia, Los Angeles');
   const [batchSize, setBatchSize] = useState(5);
   const [verifiedOnly, setVerifiedOnly] = useState(true);
-  const [autoSend, setAutoSend] = useState(true);
   const [isScouting, setIsScouting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sendingLeadId, setSendingLeadId] = useState<string | null>(null);
@@ -533,10 +536,10 @@ export default function BaySightTerminal({
               <input
                 type="checkbox"
                 checked={autoSend}
-                onChange={(event) => setAutoSend(event.target.checked)}
+                onChange={(event) => onAutoSendChange(event.target.checked)}
                 className="accent-[#00e5ff]"
               />
-              Auto-Approve &amp; Auto-Send verified leads (queues them; 1 email every 2 minutes, daily cap from B2B_DAILY_SEND_CAP, default 25)
+              Auto-Approve &amp; Auto-Send verified leads (1 email every minute)
             </label>
             <div className="md:col-span-3 flex items-end">
               <button
