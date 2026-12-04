@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
     {
+      "path": "/api/cron/b2b-drip",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/daily-autopilot",
       "schedule": "0 16 * * *"
     }

@@ -18,7 +18,14 @@ export type LeadStage =
   | 'Closed Won: Monthly'
   | 'Closed Won: One-Time';
 
-export type ApprovalStatus = 'needs_approval' | 'approved' | 'rejected' | 'sent';
+export type ApprovalStatus =
+  | 'needs_approval'
+  | 'approved'
+  | 'rejected'
+  | 'queued'
+  | 'sending'
+  | 'sent'
+  | 'failed';
 
 export type PipelineItemStatus = 'needs_approval' | 'published' | 'rejected' | 'pushed';
 

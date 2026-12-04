@@ -4,7 +4,7 @@ import { runEtsyDailyDrop, type EtsyDailyDropResult } from '@/lib/etsy-autopilot
 
 export interface DailyAutopilotSummary {
   ok: boolean;
-  b2b: { ok: boolean; error?: string; sent?: number; leads?: number };
+  b2b: { ok: boolean; error?: string; sent?: number; queued?: number; leads?: number };
   etsy: EtsyDailyDropResult | { ok: false; error: string; drafts: [] };
   viral: { skipped: true; message: string };
 }
@@ -28,12 +28,14 @@ async function runBaySightScout(): Promise<DailyAutopilotSummary['b2b']> {
     ok?: boolean;
     error?: string;
     sent?: { length?: number } | unknown[];
+    queued?: { length?: number } | unknown[];
     leads?: unknown[];
   } | null;
   return {
     ok: Boolean(payload?.ok),
     error: payload?.ok ? undefined : payload?.error || `BaySight scout returned HTTP ${response.status}.`,
     sent: Array.isArray(payload?.sent) ? payload.sent.length : 0,
+    queued: Array.isArray(payload?.queued) ? payload.queued.length : 0,
     leads: Array.isArray(payload?.leads) ? payload.leads.length : 0,
   };
 }

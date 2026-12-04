@@ -30,7 +30,7 @@ import {
   logOpenAIKeySource,
   logOpenAIScoutModel,
 } from '@/lib/openai';
-import { autoSendVerifiedLeads } from '@/lib/b2b-dispatch';
+import { B2B_STATUS_MIGRATION, queueVerifiedLeads } from '@/lib/b2b-dispatch';
 import { getAdminSupabase, isServerLiveMode } from '@/lib/supabase';
 import { ROOM_IDS } from '@/types/ultron';
 
@@ -57,7 +57,7 @@ interface ScoutRow {
   deal_type: 'monthly' | 'one_time';
   deal_value: number;
   stage: 'Queued';
-  status: 'needs_approval';
+  status: 'needs_approval' | 'queued';
   is_verified_contact: boolean;
   source_url: string;
   email_source: string | null;
@@ -586,7 +586,7 @@ export async function POST(req: NextRequest) {
         deal_type: 'monthly',
         deal_value: 349,
         stage: 'Queued',
-        status: 'needs_approval',
+        status: autoSend && row.found ? 'queued' : 'needs_approval',
         is_verified_contact: Boolean(row.found),
         source_url: row.found?.sourceUrl || row.company.contact_page_url || row.company.website_url,
         email_source: row.found?.emailSource || null,
@@ -597,14 +597,14 @@ export async function POST(req: NextRequest) {
 
     const saved = await insertScoutRows(supabase, rows);
     const verifiedCount = rows.filter((row) => row.is_verified_contact).length;
-    const autoSent = autoSend ? await autoSendVerifiedLeads(supabase, saved.leads) : { sent: [], logs: [] };
-    if (autoSent.sent.length > 0) {
-      const sentIds = new Set(autoSent.sent.map((row) => row.id));
+    const autoQueued = autoSend
+      ? await queueVerifiedLeads(supabase, saved.leads)
+      : { sent: [], queued: [], logs: [] };
+    if (autoQueued.queued.length > 0) {
+      const queuedIds = new Set(autoQueued.queued.map((row) => row.id));
       for (const lead of saved.leads) {
-        if (!lead.id || !sentIds.has(lead.id)) continue;
-        lead.status = 'sent';
-        lead.stage = 'Contacted';
-        lead.sent_at = new Date().toISOString();
+        if (!lead.id || !queuedIds.has(lead.id)) continue;
+        if (lead.is_verified_contact === true) lead.status = 'queued';
       }
     }
     const columnWarning = saved.dropped.length
@@ -641,7 +641,10 @@ export async function POST(req: NextRequest) {
       .from('agents')
       .update({
         state: 'awaiting_approval',
-        current_task: `${saved.leads.length} scouted BaySight pitches awaiting sign-off`,
+        current_task:
+          autoQueued.queued.length > 0
+            ? `${autoQueued.queued.length} verified BaySight pitches queued for drip send`
+            : `${saved.leads.length} scouted BaySight pitches awaiting sign-off`,
       })
       .eq('name', 'PITCH-BOT');
     await supabase
@@ -653,12 +656,16 @@ export async function POST(req: NextRequest) {
       mode: 'LIVE',
       ok: true,
       leads: saved.leads,
-      sent: autoSent.sent,
-      logs: [...(logs || []), ...autoSent.logs.filter(Boolean)],
+      sent: autoQueued.sent,
+      queued: autoQueued.queued,
+      logs: [...(logs || []), ...autoQueued.logs.filter(Boolean)],
       warning: columnWarning,
     });
   } catch (error) {
     const message = errorMessage(error, 'Failed to scout B2B leads');
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    const errorText = /b2b_leads_status_check|check constraint/i.test(message)
+      ? `${message} Run: ${B2B_STATUS_MIGRATION}`
+      : message;
+    return NextResponse.json({ ok: false, error: errorText }, { status: 500 });
   }
 }

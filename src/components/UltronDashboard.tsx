@@ -1174,7 +1174,7 @@ export default function UltronDashboard() {
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
-        b2b?: { ok?: boolean; error?: string; sent?: number; leads?: number };
+        b2b?: { ok?: boolean; error?: string; sent?: number; queued?: number; leads?: number };
         etsy?: { ok?: boolean; error?: string; logs?: ActivityLog[]; winner?: string; concept?: { concept_title?: string } };
         viral?: { message?: string };
       } | null;
@@ -1195,7 +1195,7 @@ export default function UltronDashboard() {
         agent_name: 'DISPATCH-01',
         level: data?.b2b?.ok ? 'success' : 'warn',
         message: data?.b2b?.ok
-          ? `[B2B-AUTO] Scout saved ${data.b2b.leads ?? 0} leads and sent ${data.b2b.sent ?? 0}.`
+          ? `[B2B-AUTO] Scout saved ${data.b2b.leads ?? 0} leads and queued ${data.b2b.queued ?? data.b2b.sent ?? 0} for drip send.`
           : data?.b2b?.error || 'BaySight autopilot did not complete.',
         created_at: new Date().toISOString(),
       });

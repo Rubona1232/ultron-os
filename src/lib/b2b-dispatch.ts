@@ -5,17 +5,18 @@ import { hasValidMx } from '@/lib/mx';
 import { getAdminSupabase, hasResendEnv } from '@/lib/supabase';
 import { ROOM_IDS } from '@/types/ultron';
 
-const DEFAULT_CAP = 10;
+const DEFAULT_CAP = 25;
+const MAX_CAP = 95;
 const FREE_MAIL =
   /^(gmail|googlemail|yahoo|outlook|hotmail|live|msn|icloud|me|aol|proton|protonmail|pm|gmx)\./i;
 
-const STATUS_MIGRATION =
-  'ALTER TABLE public.b2b_leads DROP CONSTRAINT IF EXISTS b2b_leads_status_check; ALTER TABLE public.b2b_leads ADD CONSTRAINT b2b_leads_status_check CHECK (status IN (\'needs_approval\', \'approved\', \'rejected\', \'sent\')); ALTER TABLE public.b2b_leads ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;';
+export const B2B_STATUS_MIGRATION =
+  'ALTER TABLE public.b2b_leads DROP CONSTRAINT IF EXISTS b2b_leads_status_check; ALTER TABLE public.b2b_leads ADD CONSTRAINT b2b_leads_status_check CHECK (status IN (\'needs_approval\', \'approved\', \'rejected\', \'queued\', \'sending\', \'sent\', \'failed\')); ALTER TABLE public.b2b_leads ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;';
 
 export function b2bDailySendCap(): number {
   const parsed = Number(process.env.B2B_DAILY_SEND_CAP);
   if (!Number.isFinite(parsed)) return DEFAULT_CAP;
-  return Math.max(0, Math.min(100, Math.round(parsed)));
+  return Math.max(0, Math.min(MAX_CAP, Math.round(parsed)));
 }
 
 export function baySightFromAddress(): string {
@@ -163,7 +164,7 @@ async function markLeadSent(
   const message = sentOnly.error?.message || withSent.error?.message || 'b2b_leads update failed';
   if (/check constraint|sent_at|status/i.test(message)) {
     throw new Error(
-      `BaySight email was handed to Resend, but b2b_leads rejected status "sent". Run: ${STATUS_MIGRATION}`
+      `BaySight email was handed to Resend, but b2b_leads rejected status "sent". Run: ${B2B_STATUS_MIGRATION}`
     );
   }
   throw new Error(message);
@@ -260,60 +261,69 @@ export async function dispatchVerifiedLead(
   };
 }
 
-export async function autoSendVerifiedLeads(
+export interface QueuedLead {
+  id: string;
+  email: string;
+  company: string;
+}
+
+/**
+ * Auto-approve path. Verified, MX-checked leads are stored as `queued` for the
+ * 2-minute drip. This function never calls Resend. Unverified rows are skipped.
+ */
+export async function queueVerifiedLeads(
   supabase: AdminClient,
   leads: {
     id?: string;
     contact_email?: string;
-    email_subject?: string;
-    email_body?: string;
     company_name?: string;
-    contact_name?: string;
     is_verified_contact?: boolean;
+    status?: string;
   }[]
 ) {
-  const history = await loadSentHistory(supabase);
-  let sentToday = await countB2BSendsToday(supabase);
-  const cap = b2bDailySendCap();
-  const sent: { id: string; email: string; company: string }[] = [];
+  const queued: QueuedLead[] = [];
   const logs: unknown[] = [];
-  let capLogged = false;
 
   for (const lead of leads) {
     if (lead.is_verified_contact !== true) continue;
-    if (!lead.id || !lead.contact_email || !lead.email_subject || !lead.email_body) continue;
-    if (sentToday >= cap) {
-      if (!capLogged) {
-        const message = `[B2B-AUTO] Daily send cap reached (${cap}). Remaining verified leads stayed in the approval queue.`;
-        console.log(message);
-        logs.push(await writeActivity(supabase, 'warn', message));
-        capLogged = true;
+    if (!lead.id || !lead.contact_email?.trim()) continue;
+    if (lead.status === 'sent' || lead.status === 'failed' || lead.status === 'rejected') continue;
+
+    if (lead.status !== 'queued') {
+      const { error } = await supabase
+        .from('b2b_leads')
+        .update({ status: 'queued' })
+        .eq('id', lead.id)
+        .eq('is_verified_contact', true)
+        .neq('status', 'sent');
+      if (error) {
+        if (/check constraint|status/i.test(error.message || '')) {
+          throw new Error(`b2b_leads rejected status "queued". Run: ${B2B_STATUS_MIGRATION}`);
+        }
+        throw new Error(error.message || 'Could not queue verified lead');
       }
-      break;
     }
-    const result = await dispatchVerifiedLead(supabase, {
-      leadId: lead.id,
-      email: lead.contact_email,
-      subject: lead.email_subject,
-      body: lead.email_body,
-      companyName: lead.company_name || 'Prospect',
-      contactName: lead.contact_name || 'Operations team',
-      isVerified: true,
-      enforceCap: true,
-      auto: true,
-      history,
-      sentToday,
+
+    queued.push({
+      id: lead.id,
+      email: lead.contact_email.trim(),
+      company: lead.company_name || 'Prospect',
     });
-    if (result.log) logs.push(result.log);
-    if (result.ok) {
-      sentToday += 1;
-      sent.push({
-        id: lead.id,
-        email: lead.contact_email,
-        company: lead.company_name || 'Prospect',
-      });
-    }
   }
 
-  return { sent, logs, sentToday, cap };
+  if (queued.length > 0) {
+    const message = `[B2B-AUTO] Queued ${queued.length} verified lead${queued.length === 1 ? '' : 's'} for drip send (1 email every 2 minutes).`;
+    console.log(message);
+    logs.push(await writeActivity(supabase, 'info', message));
+  }
+
+  return { sent: [] as QueuedLead[], queued, logs };
+}
+
+/** Kept name for the autopilot. Queues verified leads and does not send the batch. */
+export async function autoSendVerifiedLeads(
+  supabase: AdminClient,
+  leads: Parameters<typeof queueVerifiedLeads>[1]
+) {
+  return queueVerifiedLeads(supabase, leads);
 }

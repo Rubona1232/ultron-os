@@ -124,6 +124,11 @@ export default function BaySightTerminal({
     [leads]
   );
 
+  const dripQueue = useMemo(
+    () => leads.filter((l) => l.status === 'queued' || l.status === 'sending'),
+    [leads]
+  );
+
   const metrics = useMemo(() => {
     const pipelineVal = leads
       .filter((l) => l.status !== 'rejected')
@@ -531,7 +536,7 @@ export default function BaySightTerminal({
                 onChange={(event) => setAutoSend(event.target.checked)}
                 className="accent-[#00e5ff]"
               />
-              Auto-Approve &amp; Auto-Send verified leads (daily cap from B2B_DAILY_SEND_CAP, default 10)
+              Auto-Approve &amp; Auto-Send verified leads (queues them; 1 email every 2 minutes, daily cap from B2B_DAILY_SEND_CAP, default 25)
             </label>
             <div className="md:col-span-3 flex items-end">
               <button
@@ -891,7 +896,7 @@ export default function BaySightTerminal({
             <div className="flex items-center justify-between border-b border-[#00ff66]/35 pb-2">
               <h3 className="text-xs font-bold tracking-wider text-[#00ff66] flex items-center gap-2">
                 <DollarSign className="w-4 h-4" />
-                MINI CRM DEAL TRACKER ({approvedDeals.length} DEALS)
+                MINI CRM DEAL TRACKER ({approvedDeals.length + dripQueue.length} DEALS)
               </h3>
               <span className="text-[10px] text-[#00ff66]/75">
                 Live Revenue Sync
@@ -900,9 +905,10 @@ export default function BaySightTerminal({
 
             <div className="space-y-3">
               {CRM_STAGES.map((stageName) => {
-                const stageLeads = approvedDeals.filter(
-                  (d) => d.stage === stageName
-                );
+                const stageLeads = [
+                  ...approvedDeals.filter((d) => d.stage === stageName),
+                  ...(stageName === 'Queued' ? dripQueue : []),
+                ];
                 const isWon = stageName.startsWith('Closed Won');
 
                 return (

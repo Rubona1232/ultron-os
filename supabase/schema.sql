@@ -61,7 +61,7 @@ CREATE TABLE public.b2b_leads (
       'Closed Won: One-Time'
     )
   ),
-  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'approved', 'rejected', 'sent')),
+  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'approved', 'rejected', 'queued', 'sending', 'sent', 'failed')),
   -- True only when the address was found on the company site or via Hunter.io and passed MX.
   is_verified_contact BOOLEAN NOT NULL DEFAULT false,
   source_url TEXT,
@@ -310,7 +310,7 @@ ALTER TABLE public.b2b_leads ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
 ALTER TABLE public.b2b_leads DROP CONSTRAINT IF EXISTS b2b_leads_status_check;
 ALTER TABLE public.b2b_leads
   ADD CONSTRAINT b2b_leads_status_check
-  CHECK (status IN ('needs_approval', 'approved', 'rejected', 'sent'));
+  CHECK (status IN ('needs_approval', 'approved', 'rejected', 'queued', 'sending', 'sent', 'failed'));
 ALTER TABLE public.pipeline_items DROP CONSTRAINT IF EXISTS pipeline_items_status_check;
 ALTER TABLE public.pipeline_items
   ADD CONSTRAINT pipeline_items_status_check
