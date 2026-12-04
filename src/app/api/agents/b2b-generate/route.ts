@@ -30,6 +30,7 @@ import {
   logOpenAIKeySource,
   logOpenAIScoutModel,
 } from '@/lib/openai';
+import { autoSendVerifiedLeads } from '@/lib/b2b-dispatch';
 import { getAdminSupabase, isServerLiveMode } from '@/lib/supabase';
 import { ROOM_IDS } from '@/types/ultron';
 
@@ -317,6 +318,7 @@ export async function POST(req: NextRequest) {
         : 'Southern California, Valencia, Los Angeles';
     const batchSize = clampBatch(body.batchSize);
     const verifiedOnly = body.verifiedOnly !== false;
+    const autoSend = body.autoSend !== false;
 
     if (!isServerLiveMode()) {
       const leads = generateDemoB2BBatch(targetIndustry, location).slice(0, batchSize);
@@ -595,6 +597,16 @@ export async function POST(req: NextRequest) {
 
     const saved = await insertScoutRows(supabase, rows);
     const verifiedCount = rows.filter((row) => row.is_verified_contact).length;
+    const autoSent = autoSend ? await autoSendVerifiedLeads(supabase, saved.leads) : { sent: [], logs: [] };
+    if (autoSent.sent.length > 0) {
+      const sentIds = new Set(autoSent.sent.map((row) => row.id));
+      for (const lead of saved.leads) {
+        if (!lead.id || !sentIds.has(lead.id)) continue;
+        lead.status = 'sent';
+        lead.stage = 'Contacted';
+        lead.sent_at = new Date().toISOString();
+      }
+    }
     const columnWarning = saved.dropped.length
       ? `Saved the scout, but b2b_leads is missing ${saved.dropped.join(', ')}. Verified send and source links persist after you run: ALTER TABLE public.b2b_leads ADD COLUMN IF NOT EXISTS is_verified_contact BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS source_url TEXT, ADD COLUMN IF NOT EXISTS email_source TEXT, ADD COLUMN IF NOT EXISTS website_url TEXT, ADD COLUMN IF NOT EXISTS contact_page_url TEXT;`
       : undefined;
@@ -641,7 +653,8 @@ export async function POST(req: NextRequest) {
       mode: 'LIVE',
       ok: true,
       leads: saved.leads,
-      logs: logs || [],
+      sent: autoSent.sent,
+      logs: [...(logs || []), ...autoSent.logs.filter(Boolean)],
       warning: columnWarning,
     });
   } catch (error) {

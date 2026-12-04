@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { VIRAL_BAY_PAUSED } from '@/lib/flags';
 import { Agent, Room, RoomSlug } from '@/types/ultron';
 import { LocateFixed, Minus, Plus } from 'lucide-react';
 
@@ -1067,7 +1068,7 @@ export default function SpaceDungeonCanvas({
             onClick={() => onSelectRoom('viral-clips')}
             className="text-left px-1 py-0.5 text-[#ffb000] hover:bg-[#ffb000]/15 truncate cursor-pointer"
           >
-            ■ VIRAL CLIPS
+            ■ VIRAL CLIPS{VIRAL_BAY_PAUSED ? ' · ON HOLD' : ''}
           </button>
         </div>
       </div>

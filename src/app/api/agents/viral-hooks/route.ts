@@ -5,6 +5,7 @@ import {
   logOpenAIKeySource,
 } from '@/lib/openai';
 import { getAdminSupabase, isServerLiveMode } from '@/lib/supabase';
+import { VIRAL_BAY_PAUSED, VIRAL_HOLD_LOG } from '@/lib/flags';
 import { ROOM_IDS } from '@/types/ultron';
 import {
   buildHooksSystemPrompt,
@@ -37,6 +38,9 @@ function asMeta(value: unknown): Record<string, unknown> {
 }
 
 export async function POST(req: NextRequest) {
+  if (VIRAL_BAY_PAUSED) {
+    return NextResponse.json({ ok: false, error: VIRAL_HOLD_LOG }, { status: 423 });
+  }
   try {
     logOpenAIKeySource();
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;

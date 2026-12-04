@@ -30,7 +30,8 @@ interface BaySightTerminalProps {
     targetIndustry: string,
     location: string,
     batchSize: number,
-    verifiedOnly: boolean
+    verifiedOnly: boolean,
+    autoSend: boolean
   ) => Promise<void>;
   onDraftRealLeads: (leads: RealLeadInput[]) => Promise<void>;
   onApproveAndSend: (
@@ -92,6 +93,7 @@ export default function BaySightTerminal({
   const [location, setLocation] = useState('Southern California, Valencia, Los Angeles');
   const [batchSize, setBatchSize] = useState(5);
   const [verifiedOnly, setVerifiedOnly] = useState(true);
+  const [autoSend, setAutoSend] = useState(true);
   const [isScouting, setIsScouting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sendingLeadId, setSendingLeadId] = useState<string | null>(null);
@@ -118,7 +120,7 @@ export default function BaySightTerminal({
   );
 
   const approvedDeals = useMemo(
-    () => leads.filter((l) => l.status === 'approved'),
+    () => leads.filter((l) => l.status === 'approved' || l.status === 'sent'),
     [leads]
   );
 
@@ -156,7 +158,7 @@ export default function BaySightTerminal({
     setIsScouting(true);
     setActionError(null);
     try {
-      await onGenerateBatch(targetIndustry, location, batchSize, verifiedOnly);
+      await onGenerateBatch(targetIndustry, location, batchSize, verifiedOnly, autoSend);
     } catch (error) {
       const message =
         error instanceof Error && error.message.trim()
@@ -522,6 +524,15 @@ export default function BaySightTerminal({
                 className="w-full bg-[#03080a] border border-[#00e5ff]/40 px-2 py-2 text-xs text-white focus:outline-none focus:border-[#00e5ff]"
               />
             </div>
+            <label className="md:col-span-12 flex items-center gap-2 text-[11px] text-[#00e5ff]">
+              <input
+                type="checkbox"
+                checked={autoSend}
+                onChange={(event) => setAutoSend(event.target.checked)}
+                className="accent-[#00e5ff]"
+              />
+              Auto-Approve &amp; Auto-Send verified leads (daily cap from B2B_DAILY_SEND_CAP, default 10)
+            </label>
             <div className="md:col-span-3 flex items-end">
               <button
                 type="submit"

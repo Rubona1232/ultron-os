@@ -58,7 +58,7 @@ const FRAMING: Record<ArtworkFamily, string> = {
     'Wall-art poster. Gallery-grade editorial print composition, vertical, designed as the print itself. Strong hierarchy and intentional inner margins. Do not draw a frame, wall, or room.',
 };
 
-const NEGATIVE_GUARDRAIL =
+export const NEGATIVE_GUARDRAIL =
   'Render flat print-ready artwork ONLY. Do not show a t-shirt, hoodie, tote bag, mug, glass, candle, sticker sheet, frame, hanger, mannequin, hands, person, room, table, wall, lifestyle scene, product mockup, watermark, logo lockup, blurry gradient, photorealistic render, or 3D product. Do not invent extra words. Do not misspell the specified quote.';
 
 export function isArtStyleId(value: unknown): value is ArtStyleId {

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { VIRAL_BAY_PAUSED } from '@/lib/flags';
 import { getServerSupabase, isServerLiveMode } from '@/lib/supabase';
 import { ROOM_IDS } from '@/types/ultron';
 
@@ -30,8 +31,10 @@ const CYCLE_DIRECTIVES = [
 ];
 
 export async function POST() {
-  const directive =
-    CYCLE_DIRECTIVES[Math.floor(Math.random() * CYCLE_DIRECTIVES.length)];
+  const pool = VIRAL_BAY_PAUSED
+    ? CYCLE_DIRECTIVES.filter((entry) => entry.roomId !== ROOM_IDS['viral-clips'])
+    : CYCLE_DIRECTIVES;
+  const directive = pool[Math.floor(Math.random() * pool.length)];
 
   if (!isServerLiveMode()) {
     return NextResponse.json({

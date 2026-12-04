@@ -14,6 +14,7 @@ import {
   ViralProductionStage,
 } from '@/types/ultron';
 import { type MerchArtSettings } from '@/lib/etsy-art';
+import { VIRAL_BAY_PAUSED, VIRAL_HOLD_LOG } from '@/lib/flags';
 import {
   buildCustomScoredClip,
   isUuid,
@@ -122,6 +123,7 @@ export default function UltronDashboard() {
   const [selectedRoom, setSelectedRoom] = useState<RoomSlug | null>(null);
   const [autoPilot, setAutoPilot] = useState<boolean>(false);
   const [isCycling, setIsCycling] = useState<boolean>(false);
+  const [autopilotRunning, setAutopilotRunning] = useState(false);
   const [hydrated, setHydrated] = useState<boolean>(false);
   const [demoReady, setDemoReady] = useState<boolean>(false);
   const etsyPauseAnnouncedRef = useRef(false);
@@ -486,7 +488,7 @@ export default function UltronDashboard() {
 
   // Live Computed Revenue & Telemetry
   const telemetry: SystemTelemetry = useMemo(() => {
-    const approved = b2bLeads.filter((l) => l.status === 'approved');
+    const approved = b2bLeads.filter((l) => l.status === 'approved' || l.status === 'sent');
     const mrr = approved
       .filter((l) => l.stage === 'Closed Won: Monthly')
       .reduce((sum, l) => sum + Number(l.deal_value || 0), 0);
@@ -554,7 +556,8 @@ export default function UltronDashboard() {
     targetIndustry: string,
     location: string,
     batchSize = 5,
-    verifiedOnly = true
+    verifiedOnly = true,
+    autoSend = true
   ) => {
     setAgents((prev) =>
       prev.map((a) =>
@@ -592,7 +595,7 @@ export default function UltronDashboard() {
       res = await fetch('/api/agents/b2b-generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetIndustry, location, batchSize, verifiedOnly }),
+        body: JSON.stringify({ targetIndustry, location, batchSize, verifiedOnly, autoSend }),
       });
     } catch (error) {
       throw fail(describeFailure(error, 'Scout & Draft request failed.'));
@@ -750,8 +753,9 @@ export default function UltronDashboard() {
                 contact_email: finalEmail,
                 deal_type: finalDealType,
                 deal_value: finalDealValue,
-                status: 'approved',
+                status: 'sent',
                 stage: 'Contacted',
+                sent_at: new Date().toISOString(),
               }
             : item
         )
@@ -1113,6 +1117,87 @@ export default function UltronDashboard() {
     if (Array.isArray(data.logs)) appendLogs(data.logs);
   };
 
+  const handleRunDailyDrop = async () => {
+    const res = await fetch('/api/agents/etsy-daily-drop', { method: 'POST' });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      logs?: ActivityLog[];
+    } | null;
+    if (Array.isArray(data?.logs)) {
+      appendLogs(
+        data.logs.map((entry) => ({
+          ...entry,
+          room_id: entry.room_id || ROOM_IDS['etsy-commerce'],
+          agent_name: entry.agent_name || 'PRINT-SYNC',
+          created_at: entry.created_at || new Date().toISOString(),
+        }))
+      );
+    }
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Daily 5-pack failed (${res.status}).`);
+    }
+  };
+
+  const handleRunAutopilot = async () => {
+    if (autopilotRunning) return;
+    setAutopilotRunning(true);
+    try {
+      const res = await fetch('/api/agents/run-autopilot', {
+        method: 'POST',
+        headers: { 'x-ultron-operator': '1' },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        b2b?: { ok?: boolean; error?: string; sent?: number; leads?: number };
+        etsy?: { ok?: boolean; error?: string; logs?: ActivityLog[]; winner?: string; concept?: { concept_title?: string } };
+        viral?: { message?: string };
+      } | null;
+      const etsyLogs = data?.etsy && 'logs' in data.etsy && Array.isArray(data.etsy.logs) ? data.etsy.logs : [];
+      if (etsyLogs.length > 0) {
+        appendLogs(
+          etsyLogs.map((entry) => ({
+            ...entry,
+            room_id: entry.room_id || ROOM_IDS['etsy-commerce'],
+            agent_name: entry.agent_name || 'PRINT-SYNC',
+            created_at: entry.created_at || new Date().toISOString(),
+          }))
+        );
+      }
+      appendLogs({
+        id: crypto.randomUUID(),
+        room_id: ROOM_IDS['baysight-b2b'],
+        agent_name: 'DISPATCH-01',
+        level: data?.b2b?.ok ? 'success' : 'warn',
+        message: data?.b2b?.ok
+          ? `[B2B-AUTO] Scout saved ${data.b2b.leads ?? 0} leads and sent ${data.b2b.sent ?? 0}.`
+          : data?.b2b?.error || 'BaySight autopilot did not complete.',
+        created_at: new Date().toISOString(),
+      });
+      appendLogs({
+        id: crypto.randomUUID(),
+        room_id: ROOM_IDS['ultron-core'],
+        agent_name: 'ULTRON-PRIME',
+        level: 'system',
+        message: data?.viral?.message || VIRAL_HOLD_LOG,
+        created_at: new Date().toISOString(),
+      });
+      if (!res.ok && data?.error) {
+        appendLogs({
+          id: crypto.randomUUID(),
+          room_id: ROOM_IDS['ultron-core'],
+          agent_name: 'ULTRON-PRIME',
+          level: 'error',
+          message: data.error,
+          created_at: new Date().toISOString(),
+        });
+      }
+    } finally {
+      setAutopilotRunning(false);
+    }
+  };
+
   // --- VIRAL CLIP FACTORY HANDLERS ---
   const reportViralError = (message: string): never => {
     appendLogs({
@@ -1186,6 +1271,9 @@ export default function UltronDashboard() {
   };
 
   const handleGenerateViralBatch = async (request: ViralGenerateRequest) => {
+    if (VIRAL_BAY_PAUSED) {
+      throw reportViralError(VIRAL_HOLD_LOG);
+    }
     let res: Response;
     try {
       res = await fetch('/api/agents/viral-generate', {
@@ -1473,6 +1561,10 @@ export default function UltronDashboard() {
         onSelectRoom={setSelectedRoom}
         onDispatchCycle={handleDispatchCycle}
         onToggleAutoPilot={() => setAutoPilot((prev) => !prev)}
+        onRunAutopilot={() => {
+          void handleRunAutopilot();
+        }}
+        autopilotRunning={autopilotRunning}
       />
 
       {/* Main Command Center Body */}
@@ -1530,6 +1622,7 @@ export default function UltronDashboard() {
               }
               onClose={() => setSelectedRoom(null)}
               onGenerateBatch={handleGenerateEtsyBatch}
+              onRunDailyDrop={handleRunDailyDrop}
               onPublishItem={handlePublishPrintify}
               onRegenerateImage={handleRegenerateEtsyImage}
               onRejectItem={handleRejectPipelineItem}

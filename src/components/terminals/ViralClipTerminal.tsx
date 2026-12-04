@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { VIRAL_BAY_PAUSED } from '@/lib/flags';
 import { PipelineItem } from '@/types/ultron';
 import {
   CheckCircle2,
@@ -249,6 +250,11 @@ export default function ViralClipTerminal({
             <h2 className="text-sm sm:text-base font-bold tracking-wider text-[#ffb000] glow-amber">
               VIRAL CLIP FACTORY // HOOKS, SCRIPTS & FILMING QUEUE
             </h2>
+            {VIRAL_BAY_PAUSED && (
+              <div className="mt-1 inline-flex px-2 py-0.5 border border-[#ffb000] bg-[#ffb000]/15 text-[10px] font-bold tracking-wider text-[#ffb000]">
+                ON HOLD — PAUSED INDEFINITELY
+              </div>
+            )}
             <p className="text-[11px] text-[#ffe8b3]/75">
               Any niche • BaySight, Sunday & Stem, or a custom idea • Production
               sheets you can actually shoot
@@ -286,7 +292,7 @@ export default function ViralClipTerminal({
 
         <form
           onSubmit={handleGenerate}
-          className="bg-[#110b03] border border-[#ffb000]/40 p-4 space-y-3"
+          className={`bg-[#110b03] border border-[#ffb000]/40 p-4 space-y-3 ${VIRAL_BAY_PAUSED ? 'opacity-50' : ''}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-[#ffb000] flex items-center gap-1.5">
@@ -368,7 +374,7 @@ export default function ViralClipTerminal({
             <div className="lg:col-span-2 flex items-end">
               <button
                 type="submit"
-                disabled={isGenerating}
+                disabled={isGenerating || VIRAL_BAY_PAUSED}
                 className="w-full py-2 px-3 bg-[#ffb000]/20 hover:bg-[#ffb000]/35 border border-[#ffb000] text-[#ffb000] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {isGenerating ? (
@@ -511,7 +517,7 @@ export default function ViralClipTerminal({
                         </button>
                         <button
                           type="button"
-                          disabled={hooksBusy}
+                          disabled={hooksBusy || VIRAL_BAY_PAUSED}
                           onClick={() =>
                             void run(async () => {
                               setBusyKey(`${clip.id}:hooks`);
@@ -635,7 +641,7 @@ export default function ViralClipTerminal({
                       </button>
                       <button
                         type="button"
-                        disabled={hooksBusy}
+                        disabled={hooksBusy || VIRAL_BAY_PAUSED}
                         onClick={() =>
                           void run(async () => {
                             setBusyKey(`${clip.id}:hooks`);

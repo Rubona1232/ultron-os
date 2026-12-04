@@ -18,9 +18,9 @@ export type LeadStage =
   | 'Closed Won: Monthly'
   | 'Closed Won: One-Time';
 
-export type ApprovalStatus = 'needs_approval' | 'approved' | 'rejected';
+export type ApprovalStatus = 'needs_approval' | 'approved' | 'rejected' | 'sent';
 
-export type PipelineItemStatus = 'needs_approval' | 'published' | 'rejected';
+export type PipelineItemStatus = 'needs_approval' | 'published' | 'rejected' | 'pushed';
 
 export type ViralProductionStage = 'Queued' | 'Filming' | 'Edited' | 'Posted';
 
@@ -68,6 +68,7 @@ export interface B2BLead {
   email_source?: string | null;
   website_url?: string | null;
   contact_page_url?: string | null;
+  sent_at?: string | null;
   created_at: string;
 }
 

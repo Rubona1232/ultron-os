@@ -52,6 +52,7 @@ interface EtsyTerminalProps {
   roomRevenue: number;
   onClose: () => void;
   onGenerateBatch: (request: EtsyGenerateRequest) => Promise<void>;
+  onRunDailyDrop: () => Promise<void>;
   onPublishItem: (item: PipelineItem) => Promise<void>;
   onRegenerateImage: (
     item: PipelineItem,
@@ -73,6 +74,7 @@ export default function EtsyTerminal({
   roomRevenue,
   onClose,
   onGenerateBatch,
+  onRunDailyDrop,
   onPublishItem,
   onRegenerateImage,
   onRejectItem,
@@ -84,7 +86,7 @@ export default function EtsyTerminal({
   const [quality, setQuality] = useState<ImageQuality>('medium');
   const [model, setModel] = useState<ImageModelChoice>('flare');
   const [transparent, setTransparent] = useState(true);
-  const [busy, setBusy] = useState<'idle' | 'forge' | 'drop'>('idle');
+  const [busy, setBusy] = useState<'idle' | 'forge' | 'drop' | 'daily'>('idle');
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -114,7 +116,7 @@ export default function EtsyTerminal({
   );
 
   const publishedItems = useMemo(
-    () => items.filter((i) => i.status === 'published'),
+    () => items.filter((i) => i.status === 'published' || i.status === 'pushed'),
     [items]
   );
 
@@ -372,7 +374,40 @@ export default function EtsyTerminal({
                 className="w-full bg-[#030906] border border-[#00ff9d]/40 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00ff9d]"
               />
             </div>
-            <div className="md:col-span-4">
+            <div className="md:col-span-4 space-y-2">
+              <button
+                type="button"
+                disabled={busy !== 'idle'}
+                onClick={async () => {
+                  if (busy !== 'idle') return;
+                  setBusy('daily');
+                  setArtError(null);
+                  try {
+                    await onRunDailyDrop();
+                  } catch (error) {
+                    setArtError(
+                      error instanceof Error && error.message.trim()
+                        ? error.message
+                        : 'Daily 5-pack failed.'
+                    );
+                  } finally {
+                    setBusy('idle');
+                  }
+                }}
+                className="w-full py-2 px-3 bg-[#00ff9d] hover:bg-[#b8ffdf] text-[#04120c] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {busy === 'daily' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    RUNNING DAILY 5-PACK...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    RUN DAILY 5-PACK NOW
+                  </>
+                )}
+              </button>
               <button
                 type="submit"
                 disabled={busy !== 'idle'}

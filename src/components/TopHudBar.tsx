@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { VIRAL_BAY_PAUSED } from '@/lib/flags';
 import { RoomSlug, SystemTelemetry } from '@/types/ultron';
 import { Cpu, Play, Power, Sparkles, Terminal, Zap } from 'lucide-react';
 
@@ -15,6 +16,8 @@ interface TopHudBarProps {
   onSelectRoom: (slug: RoomSlug | null) => void;
   onDispatchCycle: () => void;
   onToggleAutoPilot: () => void;
+  onRunAutopilot: () => void;
+  autopilotRunning: boolean;
 }
 
 const BAY_PILLS: {
@@ -65,6 +68,8 @@ export default function TopHudBar({
   onSelectRoom,
   onDispatchCycle,
   onToggleAutoPilot,
+  onRunAutopilot,
+  autopilotRunning,
 }: TopHudBarProps) {
   return (
     <header className="w-full h-14 shrink-0 bg-[#040905] border-b border-[#00ff66]/35 px-3 lg:px-4 flex items-center justify-between gap-2 z-30">
@@ -152,9 +157,9 @@ export default function TopHudBar({
                 }
                 className={`px-2.5 py-1.5 border text-[10px] font-bold tracking-wider transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   bay.accent
-                } ${isActive ? bay.activeBg : `bg-[#050a05] ${bay.border}`}`}
+                } ${bay.slug === 'viral-clips' && VIRAL_BAY_PAUSED ? 'opacity-50' : ''} ${isActive ? bay.activeBg : `bg-[#050a05] ${bay.border}`}`}
               >
-                <span>{bay.label}</span>
+                <span>{bay.slug === 'viral-clips' && VIRAL_BAY_PAUSED ? 'VIRAL · ON HOLD' : bay.label}</span>
                 {pending > 0 && (
                   <span className="px-1 py-0.2 bg-[#ffb000] text-[#050a05] text-[9px] font-extrabold">
                     {pending}
@@ -175,6 +180,21 @@ export default function TopHudBar({
             {activeAgentsCount}/{totalAgentsCount}
           </span>
         </div>
+
+        <button
+          type="button"
+          onClick={onRunAutopilot}
+          disabled={autopilotRunning}
+          className="px-2.5 py-1.5 border border-[#ffb000] bg-[#ffb000]/15 hover:bg-[#ffb000]/30 text-[#ffb000] text-[10px] font-bold tracking-wider flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
+        >
+          {autopilotRunning ? (
+            <Sparkles className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Zap className="w-3.5 h-3.5" />
+          )}
+          <span className="hidden lg:inline">RUN FULL AUTOPILOT NOW</span>
+          <span className="lg:hidden">AUTOPILOT</span>
+        </button>
 
         <button
           type="button"

@@ -61,13 +61,14 @@ CREATE TABLE public.b2b_leads (
       'Closed Won: One-Time'
     )
   ),
-  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'approved', 'rejected')),
+  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'approved', 'rejected', 'sent')),
   -- True only when the address was found on the company site or via Hunter.io and passed MX.
   is_verified_contact BOOLEAN NOT NULL DEFAULT false,
   source_url TEXT,
   email_source TEXT,
   website_url TEXT,
   contact_page_url TEXT,
+  sent_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -81,7 +82,7 @@ CREATE TABLE public.pipeline_items (
   seo_tags TEXT[] NOT NULL DEFAULT '{}',
   image_url TEXT NOT NULL DEFAULT '',
   external_id TEXT,
-  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'published', 'rejected')),
+  status TEXT NOT NULL DEFAULT 'needs_approval' CHECK (status IN ('needs_approval', 'published', 'rejected', 'pushed')),
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -303,3 +304,14 @@ INSERT INTO public.activity_logs (room_id, agent_name, level, message) VALUES
   ('11111111-1111-4111-8111-111111111102', 'PITCH-BOT', 'success', 'Drafted personalized BaySight 3D walkthrough emails for Solstice Botanicals, Pacific Crest 3PL & AeroMach.'),
   ('11111111-1111-4111-8111-111111111103', 'DESIGN-FORGE', 'info', 'Queued Sunday & Stem tee "My Dog Is My Plus One." at $42 (cost ceiling $20.49).'),
   ('11111111-1111-4111-8111-111111111104', 'HOOK-MINER', 'success', 'Scored viral clip hook [94/100]: "POV: Replacing 14 Excel tabs with a 3D warehouse map".');
+
+-- Existing projects: run this block once. It does not drop data.
+ALTER TABLE public.b2b_leads ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
+ALTER TABLE public.b2b_leads DROP CONSTRAINT IF EXISTS b2b_leads_status_check;
+ALTER TABLE public.b2b_leads
+  ADD CONSTRAINT b2b_leads_status_check
+  CHECK (status IN ('needs_approval', 'approved', 'rejected', 'sent'));
+ALTER TABLE public.pipeline_items DROP CONSTRAINT IF EXISTS pipeline_items_status_check;
+ALTER TABLE public.pipeline_items
+  ADD CONSTRAINT pipeline_items_status_check
+  CHECK (status IN ('needs_approval', 'published', 'rejected', 'pushed'));
