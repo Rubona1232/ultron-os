@@ -48,7 +48,7 @@ export async function GET() {
       .order('id', { ascending: true }),
     supabase
       .from('pipeline_items')
-      .select('*')
+      .select('id, room_id, niche, title, description, seo_tags, external_id, status, metadata, created_at')
       .order('created_at', { ascending: false })
       .order('id', { ascending: true }),
     supabase
@@ -78,7 +78,7 @@ export async function GET() {
     rooms: rooms.data ?? [],
     agents: agents.data ?? [],
     b2bLeads: leads.data ?? [],
-    pipelineItems: items.data ?? [],
+    pipelineItems: (items.data ?? []).map((row) => ({ ...row, image_url: '' })),
     logs: logs.data ?? [],
   });
 }

@@ -69,6 +69,34 @@ const RITUAL_NOTES = [
   'Matcha, a paperback, and the couch',
 ];
 
+function EtsyArtwork({ item }: { item: PipelineItem }) {
+  const [src, setSrc] = useState(item.image_url || '');
+
+  useEffect(() => {
+    if (item.image_url) {
+      setSrc(item.image_url);
+      return;
+    }
+    if (src) return;
+    let cancelled = false;
+    fetch(`/api/agents/pipeline-image?id=${encodeURIComponent(item.id)}`)
+      .then((response) => response.json())
+      .then((body: { image_url?: string }) => {
+        if (!cancelled && body.image_url) setSrc(body.image_url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, item.image_url, src]);
+
+  if (!src) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={item.title} className="w-full h-full object-contain" />
+  );
+}
+
 export default function EtsyTerminal({
   items,
   roomRevenue,
@@ -536,14 +564,7 @@ export default function EtsyTerminal({
                         className="w-full aspect-[4/3] border border-[#00ff9d]/25 overflow-hidden relative"
                         style={transparentPreview ? CHECKERBOARD : { backgroundColor: '#F5F0E7' }}
                       >
-                        {item.image_url && (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={item.image_url}
-                            alt={item.title}
-                            className="w-full h-full object-contain"
-                          />
-                        )}
+                        <EtsyArtwork item={item} />
                         <div className="absolute top-2 right-2 px-2 py-0.5 bg-[#050a05]/90 border border-[#00ff9d]/50 text-[10px] font-bold text-[#00ff9d]">
                           {price != null ? formatMoney(price) : '$0.00'}
                           {ceiling != null ? ` · ceiling ${formatMoney(ceiling)}` : ''}
