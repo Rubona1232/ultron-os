@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase, isServerLiveMode } from '@/lib/supabase';
 import {
+  buildPrintifyImageUpload,
   getPrintifyApiToken,
   getPrintifyShopId,
+  isPrintifyResourceId,
   listPrintifyShops,
   logPrintifyCredentialSource,
   printifyDraftUrl,
   printifyJson,
+  resolvePrintifyDraftSetup,
+  retailPriceCents,
   shopMismatchError,
 } from '@/lib/printify';
 import {
@@ -18,12 +22,24 @@ import {
 } from '@/lib/sunday-stem';
 import { PipelineItemMetadata, ROOM_IDS } from '@/types/ultron';
 
-const COMFORT_COLORS_TEE = {
-  productId: 'garment-dyed-tee',
-  blueprintId: 706,
-  printProviderId: 99,
-  variantId: 73199,
-};
+export const maxDuration = 60;
+
+type AdminClient = NonNullable<ReturnType<typeof getAdminSupabase>>;
+
+async function recordPrintifyFailure(supabase: AdminClient, message: string) {
+  const { data: log } = await supabase
+    .from('activity_logs')
+    .insert({
+      id: crypto.randomUUID(),
+      room_id: ROOM_IDS['etsy-commerce'],
+      agent_name: 'PRINT-SYNC',
+      level: 'error',
+      message,
+    })
+    .select()
+    .single();
+  return log;
+}
 
 interface PublishBody {
   itemId?: string;
@@ -69,31 +85,10 @@ function resolveMargin(meta: PipelineItemMetadata, body: PublishBody, title?: st
   };
 }
 
-function imageUploadBody(imageUrl: string, itemId: string) {
-  if (imageUrl.startsWith('data:')) {
-    const payload = imageUrl.split(',')[1] || '';
-    const decoded = decodeURIComponent(payload);
-    const contents = imageUrl.includes(';base64')
-      ? decoded
-      : Buffer.from(decoded).toString('base64');
-    const extension = imageUrl.includes('svg') ? 'svg' : 'png';
-    return {
-      file_name: `sunday-stem-${itemId}.${extension}`,
-      contents,
-    };
-  }
-  return {
-    file_name: `sunday-stem-${itemId}.png`,
-    url: imageUrl,
-  };
-}
-
-function productIdFrom(body: unknown): string | null {
+function printifyResourceId(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null;
   const id = (body as { id?: unknown }).id;
-  if (typeof id === 'string' && id.trim()) return id.trim();
-  if (typeof id === 'number' && Number.isFinite(id)) return String(id);
-  return null;
+  return isPrintifyResourceId(id) ? id.trim() : null;
 }
 
 export async function POST(req: NextRequest) {
@@ -245,13 +240,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (product?.id !== COMFORT_COLORS_TEE.productId) {
+    const productType =
+      product?.name ||
+      (typeof meta.blueprint === 'string' && meta.blueprint.trim()) ||
+      (typeof body.blueprint === 'string' && body.blueprint.trim()) ||
+      itemTitle;
+
+    let setup;
+    try {
+      setup = await resolvePrintifyDraftSetup(
+        productType,
+        retailPriceCents(productType, check.price)
+      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Printify catalog lookup failed.';
+      const mapped = reason.startsWith('No Printify blueprint');
+      const message = mapped
+        ? `${reason}, so no draft was created in ${shop.title}.`
+        : reason;
+      const log = await recordPrintifyFailure(supabase, message);
       return NextResponse.json(
-        {
-          ok: false,
-          error: `No Printify blueprint is mapped for "${product?.name || itemTitle}", so no draft was created in ${shop.title}.`,
-        },
-        { status: 422 }
+        { mode: 'LIVE', ok: false, error: message, log },
+        { status: mapped || /blueprint/i.test(reason) ? 422 : 502 }
       );
     }
 
@@ -259,54 +269,49 @@ export async function POST(req: NextRequest) {
     if (typeof item.image_url === 'string' && item.image_url.trim()) {
       const upload = await printifyJson(token, '/uploads/images.json', {
         method: 'POST',
-        body: imageUploadBody(item.image_url, itemId),
+        body: buildPrintifyImageUpload(item.image_url, itemId),
       });
       if (!upload.ok) {
+        const message = upload.error || 'Printify image upload failed.';
+        const log = await recordPrintifyFailure(supabase, message);
         return NextResponse.json(
-          { ok: false, error: upload.error || 'Printify image upload failed.' },
-          { status: upload.status === 400 || upload.status === 401 || upload.status === 422 ? upload.status : 502 }
+          { mode: 'LIVE', ok: false, error: message, log },
+          {
+            status:
+              upload.status === 400 || upload.status === 401 || upload.status === 422
+                ? upload.status
+                : 502,
+          }
         );
       }
-      uploadedImageId = productIdFrom(upload.body);
+      uploadedImageId = printifyResourceId(upload.body);
       if (!uploadedImageId) {
-        return NextResponse.json(
-          { ok: false, error: 'Printify accepted the image upload but did not return an image id.' },
-          { status: 502 }
-        );
+        const message = 'Printify accepted the image upload but did not return a 24-character image id.';
+        const log = await recordPrintifyFailure(supabase, message);
+        return NextResponse.json({ mode: 'LIVE', ok: false, error: message, log }, { status: 502 });
       }
     }
 
     if (!uploadedImageId) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Cannot create a Printify draft for "${itemTitle}" without artwork. No draft was created.`,
-        },
-        { status: 422 }
-      );
+      const message = `Cannot create a Printify draft for "${itemTitle}" without artwork. No draft was created.`;
+      const log = await recordPrintifyFailure(supabase, message);
+      return NextResponse.json({ mode: 'LIVE', ok: false, error: message, log }, { status: 422 });
     }
 
-    const priceCents = Math.round(check.price * 100);
     const created = await printifyJson(token, `/shops/${shop.id}/products.json`, {
       method: 'POST',
       body: {
         title: item.title,
         description: item.description,
-        blueprint_id: COMFORT_COLORS_TEE.blueprintId,
-        print_provider_id: COMFORT_COLORS_TEE.printProviderId,
-        variants: [
-          {
-            id: COMFORT_COLORS_TEE.variantId,
-            price: priceCents,
-            is_enabled: true,
-          },
-        ],
+        blueprint_id: setup.blueprintId,
+        print_provider_id: setup.printProviderId,
+        variants: setup.variants,
         print_areas: [
           {
-            variant_ids: [COMFORT_COLORS_TEE.variantId],
+            variant_ids: setup.variants.map((variant) => variant.id),
             placeholders: [
               {
-                position: 'front',
+                position: setup.position,
                 images: [
                   {
                     id: uploadedImageId,
@@ -324,8 +329,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (!created.ok) {
+      const message = created.error || 'Printify rejected the product draft.';
+      const log = await recordPrintifyFailure(supabase, message);
       return NextResponse.json(
-        { ok: false, error: created.error || 'Printify rejected the product draft.' },
+        { mode: 'LIVE', ok: false, error: message, log },
         {
           status:
             created.status === 400 || created.status === 401 || created.status === 422
@@ -335,23 +342,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const externalId = productIdFrom(created.body);
+    const externalId = printifyResourceId(created.body);
     if (!externalId) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Printify returned HTTP ${created.status} without a product id. The card was not marked as pushed.`,
-        },
-        { status: 502 }
-      );
+      const message = `Printify returned HTTP ${created.status} without a 24-character product id. The card was not marked as pushed.`;
+      const log = await recordPrintifyFailure(supabase, message);
+      return NextResponse.json({ mode: 'LIVE', ok: false, error: message, log }, { status: 502 });
     }
 
     const printifyUrl = printifyDraftUrl(externalId);
     const metadata = {
       ...meta,
+      blueprint: product?.name || meta.blueprint,
       printify_shop_id: shop.id,
       printify_shop_title: shop.title,
       printify_product_url: printifyUrl,
+      printify_blueprint_id: setup.blueprintId,
+      printify_print_provider_id: setup.printProviderId,
     };
 
     const { data: updated, error: updateError } = await supabase

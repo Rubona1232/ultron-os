@@ -87,8 +87,12 @@ export function printifyDraftUrl(productId: string): string {
 }
 
 export function formatPrintifyError(body: unknown, status: number): string {
+  const raw =
+    typeof body === 'string' ? body.trim() : body ? JSON.stringify(body) : '';
   const detail = printablePrintifyBody(body);
-  if (detail) return `Printify ${status}: ${detail}`;
+  const exact = raw.length > 1800 ? `${raw.slice(0, 1800)}…` : raw;
+  const shown = detail && exact && detail !== exact ? `${detail} — ${exact}` : detail || exact;
+  if (shown) return `Printify ${status}: ${shown}`;
   return `Printify returned HTTP ${status}.`;
 }
 
@@ -198,6 +202,426 @@ export async function listPrintifyShops(token: string): Promise<{
     .filter((shop): shop is PrintifyShop => Boolean(shop));
 
   return { ok: true, status: res.status, shops };
+}
+
+const CATALOG_TTL_MS = 60 * 60 * 1000;
+
+export interface PrintifyBlueprint {
+  id: number;
+  title: string;
+  brand: string;
+  model: string;
+}
+
+export interface PrintifyDraftSetup {
+  blueprintId: number;
+  blueprintTitle: string;
+  printProviderId: number;
+  printProviderTitle: string;
+  position: string;
+  variants: { id: number; price: number; is_enabled: true }[];
+}
+
+interface CatalogCache {
+  expiresAt: number;
+  blueprints: PrintifyBlueprint[];
+}
+
+let catalogCache: CatalogCache | null = null;
+let catalogRequest: Promise<PrintifyBlueprint[]> | null = null;
+
+interface KeywordGroup {
+  family: string;
+  phrases: string[];
+  weight: number;
+}
+
+const KEYWORD_GROUPS: KeywordGroup[] = [
+  { family: 'candle', phrases: ['soy candle'], weight: 40 },
+  { family: 'candle', phrases: ['candle'], weight: 14 },
+  { family: 'tote', phrases: ['canvas tote'], weight: 36 },
+  { family: 'tote', phrases: ['tote'], weight: 14 },
+  { family: 'sweatshirt', phrases: ['crewneck'], weight: 32 },
+  { family: 'sweatshirt', phrases: ['sweatshirt', 'hoodie'], weight: 18 },
+  { family: 'glass', phrases: ['iced coffee glass', 'can shaped glass', 'can glass'], weight: 40 },
+  { family: 'glass', phrases: ['glass', 'tumbler'], weight: 10 },
+  { family: 'mug', phrases: ['mug'], weight: 28 },
+  { family: 'tee', phrases: ['t shirt', 'tshirt', 'tee'], weight: 24 },
+  { family: 'poster', phrases: ['poster'], weight: 28 },
+  { family: 'poster', phrases: ['print'], weight: 8 },
+  { family: 'sticker', phrases: ['sticker'], weight: 28 },
+];
+
+const FAMILY_ORDER = ['sticker', 'mug', 'candle', 'tote', 'sweatshirt', 'glass', 'poster', 'tee'];
+
+function normalize(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compact(value: string): string {
+  return normalize(value).replace(/ /g, '');
+}
+
+function parentheticalNotes(productType: string): string[] {
+  return [...productType.matchAll(/\(([^)]*)\)/g)]
+    .map((match) => match[1]?.trim() || '')
+    .filter(Boolean);
+}
+
+function coreProductText(productType: string): string {
+  return normalize(productType.replace(/\([^)]*\)/g, ' '));
+}
+
+function includesPhrase(haystack: string, phrase: string): boolean {
+  if (!phrase) return false;
+  if (haystack.includes(phrase)) return true;
+  const plural = phrase.endsWith('s') ? phrase : `${phrase}s`;
+  return haystack.includes(plural);
+}
+
+function phraseHits(text: string, phrases: string[]): boolean {
+  return phrases.some((phrase) => includesPhrase(text, phrase));
+}
+
+function productFamily(text: string): string | null {
+  const normalized = normalize(text);
+  for (const family of FAMILY_ORDER) {
+    const groups = KEYWORD_GROUPS.filter((group) => group.family === family);
+    if (groups.some((group) => phraseHits(normalized, group.phrases))) return family;
+  }
+  return null;
+}
+
+function sizeTokens(text: string): string[] {
+  return normalize(text)
+    .split(' ')
+    .filter((token) => /^\d+oz$/.test(token));
+}
+
+function modelTokens(text: string): string[] {
+  return normalize(text)
+    .split(' ')
+    .filter((token) => /^\d{4,}$/.test(token) || (/[a-z]/.test(token) && /\d{2,}/.test(token)));
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  const record = asRecord(value);
+  if (Array.isArray(record?.data)) return record.data;
+  if (Array.isArray(record?.blueprints)) return record.blueprints;
+  if (Array.isArray(record?.variants)) return record.variants;
+  return [];
+}
+
+function numberId(value: unknown): number | null {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function isPrintifyResourceId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value.trim());
+}
+
+export function retailPriceCents(productType: string, cardPrice?: number): number {
+  if (typeof cardPrice === 'number' && Number.isFinite(cardPrice) && cardPrice > 0) {
+    return Math.round(cardPrice * 100);
+  }
+  const normalized = normalize(productType);
+  if (normalized.includes('crewneck') || normalized.includes('sweatshirt')) return 4800;
+  return 2800;
+}
+
+function scoreBlueprint(productType: string, blueprint: PrintifyBlueprint): number {
+  const requestedFamily = productFamily(productType);
+  const blueprintText = normalize(`${blueprint.title} ${blueprint.brand} ${blueprint.model}`);
+  const blueprintFamily = productFamily(`${blueprint.title} ${blueprint.brand}`);
+  if (!requestedFamily || blueprintFamily !== requestedFamily) return 0;
+
+  let score = 0;
+  const groups = KEYWORD_GROUPS.filter((group) => group.family === requestedFamily).sort(
+    (a, b) => b.weight - a.weight
+  );
+  const productText = normalize(productType);
+  for (const group of groups) {
+    const requested = phraseHits(productText, group.phrases);
+    const offered = phraseHits(blueprintText, group.phrases);
+    if (requested && offered) {
+      score += group.weight;
+      break;
+    }
+  }
+  if (score === 0) return 0;
+
+  const brandHaystack = compact(`${blueprint.brand} ${blueprint.model} ${blueprint.title}`);
+  const brandCompact = compact(blueprint.brand);
+  for (const note of parentheticalNotes(productType)) {
+    const hint = compact(note);
+    if (!hint) continue;
+    const brandHit =
+      brandHaystack.includes(hint) ||
+      (brandCompact.length >= 4 && hint.includes(brandCompact));
+    if (brandHit) score += 70;
+  }
+
+  const blueprintModels = new Set(modelTokens(`${blueprint.brand} ${blueprint.model} ${blueprint.title}`));
+  for (const code of modelTokens(productType)) {
+    if (blueprintModels.has(code)) score += 80;
+  }
+
+  const blueprintSizes = new Set(sizeTokens(blueprint.title));
+  for (const size of sizeTokens(productType)) {
+    if (blueprintSizes.has(size)) score += 15;
+  }
+
+  const coreWords = coreProductText(productType)
+    .split(' ')
+    .filter((word) => word.length >= 4 && !['with', 'from', 'unisex'].includes(word));
+  for (const word of coreWords) {
+    if (blueprintText.includes(word)) score += 3;
+  }
+  return score;
+}
+
+export function selectPrintifyBlueprint(
+  productType: string,
+  blueprints: PrintifyBlueprint[]
+): PrintifyBlueprint | null {
+  let best: { blueprint: PrintifyBlueprint; score: number } | null = null;
+  for (const blueprint of blueprints) {
+    const score = scoreBlueprint(productType, blueprint);
+    if (score <= 0) continue;
+    if (
+      !best ||
+      score > best.score ||
+      (score === best.score && blueprint.id < best.blueprint.id)
+    ) {
+      best = { blueprint, score };
+    }
+  }
+  return best?.blueprint ?? null;
+}
+
+async function printifyGet(
+  token: string,
+  path: string
+): Promise<{ ok: boolean; status: number; body: unknown; error?: string }> {
+  const res = await fetch(`${PRINTIFY_API}${path}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'User-Agent': 'ULTRON-OS',
+    },
+    cache: 'no-store',
+  });
+  const body = await readBody(res);
+  if (!res.ok) {
+    return { ok: false, status: res.status, body, error: formatPrintifyError(body, res.status) };
+  }
+  return { ok: true, status: res.status, body };
+}
+
+function parseBlueprints(body: unknown): PrintifyBlueprint[] {
+  return asArray(body).flatMap((row) => {
+    const record = asRecord(row);
+    const id = numberId(record?.id);
+    const title = typeof record?.title === 'string' ? record.title.trim() : '';
+    if (!record || !id || !title) return [];
+    return [
+      {
+        id,
+        title,
+        brand: typeof record.brand === 'string' ? record.brand.trim() : '',
+        model: typeof record.model === 'string' ? record.model.trim() : '',
+      },
+    ];
+  });
+}
+
+async function loadPrintifyCatalog(token: string): Promise<PrintifyBlueprint[]> {
+  if (catalogCache && catalogCache.expiresAt > Date.now()) return catalogCache.blueprints;
+  if (catalogRequest) return catalogRequest;
+  catalogRequest = (async () => {
+    const result = await printifyGet(token, '/catalog/blueprints.json');
+    if (!result.ok) {
+      throw new Error(result.error || 'Printify catalog lookup failed.');
+    }
+    const blueprints = parseBlueprints(result.body);
+    if (blueprints.length === 0) {
+      throw new Error('Printify catalog returned no blueprints.');
+    }
+    catalogCache = { expiresAt: Date.now() + CATALOG_TTL_MS, blueprints };
+    return blueprints;
+  })().finally(() => {
+    catalogRequest = null;
+  });
+  return catalogRequest;
+}
+
+export async function resolvePrintifyBlueprint(productType: string): Promise<PrintifyBlueprint> {
+  const requested = productType.trim();
+  if (!requested) {
+    throw new Error('No Printify blueprint is mapped for an empty product type.');
+  }
+  const token = getPrintifyApiToken();
+  if (!token) {
+    throw new Error('PRINTIFY_API_TOKEN is missing or empty.');
+  }
+  const blueprints = await loadPrintifyCatalog(token);
+  const match = selectPrintifyBlueprint(requested, blueprints);
+  if (!match) {
+    throw new Error(`No Printify blueprint is mapped for "${requested}"`);
+  }
+  console.log(`[Printify] Matched "${requested}" -> Blueprint #${match.id} ("${match.title}")`);
+  return match;
+}
+
+interface PrintifyProvider {
+  id: number;
+  title: string;
+  country: string;
+}
+
+function parseProviders(body: unknown): PrintifyProvider[] {
+  return asArray(body).flatMap((row) => {
+    const record = asRecord(row);
+    const id = numberId(record?.id);
+    if (!record || !id) return [];
+    const location = asRecord(record.location);
+    const country = typeof location?.country === 'string' ? location.country : '';
+    const title =
+      typeof record.title === 'string' && record.title.trim() ? record.title.trim() : `Provider ${id}`;
+    return [{ id, title, country }];
+  });
+}
+
+function providerMatchesHint(provider: PrintifyProvider, notes: string[]): boolean {
+  const providerName = compact(provider.title);
+  if (providerName.length < 6) return false;
+  return notes.some((note) => {
+    const hint = compact(note);
+    if (hint.length < 6) return false;
+    return providerName.includes(hint) || hint.includes(providerName);
+  });
+}
+
+function isUsCountry(country: string): boolean {
+  const normalized = normalize(country);
+  return normalized === 'us' || normalized === 'usa' || normalized === 'united states';
+}
+
+function placeholderPosition(value: unknown): string | null {
+  const record = asRecord(value);
+  const position = record?.position;
+  return typeof position === 'string' && position.trim() ? position.trim() : null;
+}
+
+interface CatalogVariant {
+  id: number;
+  position: string | null;
+}
+
+function parseVariants(body: unknown): CatalogVariant[] {
+  const root = asRecord(body);
+  const shared = placeholderPosition(asArray(root?.placeholders)[0]);
+  const rows = asArray(root?.variants ?? body);
+  return rows.flatMap((row) => {
+    const record = asRecord(row);
+    const id = numberId(record?.id);
+    if (!record || !id) return [];
+    if (record.is_enabled === false || record.is_available === false) return [];
+    const own = placeholderPosition(asArray(record.placeholders)[0]);
+    return [{ id, position: own || shared }];
+  });
+}
+
+export async function resolvePrintifyDraftSetup(
+  productType: string,
+  priceCents: number
+): Promise<PrintifyDraftSetup> {
+  const blueprint = await resolvePrintifyBlueprint(productType);
+  const token = getPrintifyApiToken();
+  if (!token) throw new Error('PRINTIFY_API_TOKEN is missing or empty.');
+
+  const providersResult = await printifyGet(
+    token,
+    `/catalog/blueprints/${blueprint.id}/print_providers.json`
+  );
+  if (!providersResult.ok) {
+    throw new Error(providersResult.error || 'Printify print provider lookup failed.');
+  }
+  const providers = parseProviders(providersResult.body);
+  const notes = parentheticalNotes(productType);
+  const provider =
+    providers.find((entry) => providerMatchesHint(entry, notes)) ||
+    providers.find((entry) => isUsCountry(entry.country)) ||
+    providers[0];
+  if (!provider) {
+    throw new Error(`Printify blueprint #${blueprint.id} has no print providers.`);
+  }
+
+  const variantsResult = await printifyGet(
+    token,
+    `/catalog/blueprints/${blueprint.id}/print_providers/${provider.id}/variants.json`
+  );
+  if (!variantsResult.ok) {
+    throw new Error(variantsResult.error || 'Printify variant lookup failed.');
+  }
+  const available = parseVariants(variantsResult.body).filter((variant) => variant.position);
+  const position = available[0]?.position;
+  const chosen = available.filter((variant) => variant.position === position).slice(0, 6);
+  if (!position || chosen.length === 0) {
+    throw new Error(
+      `Printify blueprint #${blueprint.id} from ${provider.title} has no printable variants.`
+    );
+  }
+
+  const price = Number.isFinite(priceCents) && priceCents > 0 ? Math.round(priceCents) : 2800;
+  console.log(
+    `[Printify] Provider #${provider.id} ("${provider.title}") position ${position}, ${chosen.length} variants`
+  );
+  return {
+    blueprintId: blueprint.id,
+    blueprintTitle: blueprint.title,
+    printProviderId: provider.id,
+    printProviderTitle: provider.title,
+    position,
+    variants: chosen.map((variant) => ({ id: variant.id, price, is_enabled: true as const })),
+  };
+}
+
+export function buildPrintifyImageUpload(
+  imageUrl: string,
+  itemId: string
+): { file_name: string; contents?: string; url?: string } {
+  if (imageUrl.startsWith('data:')) {
+    const payload = imageUrl.split(',')[1] || '';
+    const decoded = decodeURIComponent(payload);
+    const contents = imageUrl.includes(';base64') ? decoded : Buffer.from(decoded).toString('base64');
+    const extension = imageUrl.includes('svg') ? 'svg' : 'png';
+    return { file_name: `sunday-stem-${itemId}.${extension}`, contents };
+  }
+  if (/^https?:\/\//i.test(imageUrl)) {
+    return { file_name: `sunday-stem-${itemId}.png`, url: imageUrl };
+  }
+  if (fs.existsSync(imageUrl)) {
+    const extension = path.extname(imageUrl).replace('.', '') || 'png';
+    return {
+      file_name: `sunday-stem-${itemId}.${extension}`,
+      contents: fs.readFileSync(imageUrl).toString('base64'),
+    };
+  }
+  return { file_name: `sunday-stem-${itemId}.png`, url: imageUrl };
 }
 
 export async function printifyJson(

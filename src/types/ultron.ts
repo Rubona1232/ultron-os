@@ -118,6 +118,8 @@ export interface PipelineItemMetadata {
   printify_shop_id?: string;
   printify_shop_title?: string;
   printify_product_url?: string;
+  printify_blueprint_id?: number;
+  printify_print_provider_id?: number;
 }
 
 export interface PipelineItem {
